@@ -419,6 +419,114 @@ def fmt_ratio(v, suffix="배"):
 
 
 # ──────────────────────────────────────────────
+# 기간별(1~10년) 평균 가격
+# ──────────────────────────────────────────────
+def period_average_stats(df: pd.DataFrame, max_years: int = 10):
+    """최근 1~max_years년 각각의 평균/최고/최저 종가와 현재가 대비 위치를 계산한다.
+
+    상장한 지 얼마 안 돼 해당 기간만큼 데이터가 없으면 available=False 로 표시한다.
+    """
+    close = df["Close"].dropna()
+    if close.empty:
+        return []
+    last_date = close.index[-1]
+    cur = float(close.iloc[-1])
+    first_date = close.index[0]
+
+    out = []
+    for n in range(1, max_years + 1):
+        cutoff = last_date - pd.DateOffset(years=n)
+        # 데이터 시작일이 기준일보다 10일 넘게 늦으면 해당 기간을 다 채우지 못한 것
+        if first_date > cutoff + pd.Timedelta(days=10):
+            out.append({"years": n, "available": False})
+            continue
+        sub = close[close.index > cutoff]
+        avg = float(sub.mean())
+        out.append(
+            {
+                "years": n,
+                "available": True,
+                "avg": avg,
+                "high": float(sub.max()),
+                "low": float(sub.min()),
+                "vs_avg": (cur / avg - 1) * 100,
+                "days": len(sub),
+            }
+        )
+    return out
+
+
+def average_section(df: pd.DataFrame, ticker: str, name: str):
+    """기간별 평균 가격 표 + 막대 차트를 보여준다."""
+    stats = period_average_stats(df)
+    if not stats:
+        st.caption("평균을 계산할 데이터가 없습니다.")
+        return
+
+    cur = float(df["Close"].iloc[-1])
+    rows = []
+    for s in stats:
+        if s["available"]:
+            rows.append(
+                {
+                    "기간": f"최근 {s['years']}년",
+                    "평균 가격": fmt_price(s["avg"], ticker),
+                    "현재가 vs 평균": fmt_pct(s["vs_avg"]),
+                    "최고가": fmt_price(s["high"], ticker),
+                    "최저가": fmt_price(s["low"], ticker),
+                    "거래일 수": s["days"],
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "기간": f"최근 {s['years']}년",
+                    "평균 가격": "-",
+                    "현재가 vs 평균": "데이터 부족",
+                    "최고가": "-",
+                    "최저가": "-",
+                    "거래일 수": "-",
+                }
+            )
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+    ok = [s for s in stats if s["available"]]
+    if ok:
+        fig = go.Figure()
+        fig.add_trace(
+            go.Bar(
+                x=[f"{s['years']}년" for s in ok],
+                y=[s["avg"] for s in ok],
+                name="기간 평균 가격",
+                marker_color="#8b5cf6",
+                text=[fmt_price(s["avg"], ticker) for s in ok],
+                textposition="outside",
+            )
+        )
+        fig.add_hline(
+            y=cur,
+            line_dash="dash",
+            line_color="#dc2626",
+            annotation_text=f"현재가 {fmt_price(cur, ticker)}",
+            annotation_position="top left",
+        )
+        fig.update_layout(
+            title=f"{name} 기간별 평균 가격 vs 현재가",
+            height=380,
+            margin=dict(l=10, r=10, t=60, b=10),
+            yaxis=dict(rangemode="tozero"),
+            showlegend=False,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.caption(
+        "평균 가격 = 해당 기간 일별 종가(배당·분할 반영 수정주가)의 단순 평균입니다. "
+        "'현재가 vs 평균'이 +이면 현재가가 그 기간 평균보다 높다는 뜻입니다. "
+        "상장 기간이 짧은 종목은 해당 기간을 계산할 수 없어 '데이터 부족'으로 표시됩니다."
+    )
+
+
+# ──────────────────────────────────────────────
 # 차트
 # ──────────────────────────────────────────────
 PERIODS = {"6개월": 126, "1년": 250, "3년": 750, "5년": 1250, "10년": 2500}
@@ -798,7 +906,11 @@ st.caption(
 )
 
 tab_market, tab_global, tab_stock = st.tabs(
-    ["🏛️ 한국 시장 (KOSPI / KOSDAQ)", "🌏 해외 시장 지수", "🔍 종목 추세 검색 (국내·해외)"]
+    [
+        "🏛️ 한국 시장 (KOSPI / KOSDAQ)",
+        "🌏 해외 시장 지수",
+        "🔍 종목 추세 검색 (국내·해외)",
+    ]
 )
 
 # ── 한국 시장 탭 ───────────────────────────────
@@ -1004,6 +1116,9 @@ with tab_stock:
                 )
                 with st.expander("📜 과거 추세 이력", expanded=True):
                     history_section(stock_regimes, df, PERIODS[stock_period])
+
+                with st.expander("📊 기간별 평균 가격 (1~10년)", expanded=True):
+                    average_section(df, ticker, name)
 
 st.divider()
 st.caption(
